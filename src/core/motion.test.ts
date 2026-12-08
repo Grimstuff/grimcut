@@ -30,23 +30,40 @@ describe("motion keys on both layers", () => {
     expect(motionTarget(p.clips, 3, base.id)?.id).toBe(base.id);
   });
 
-  it("overlay keys animate the overlay layer in the composite", () => {
+  it("overlay keys animate the overlay layer continuously in a single composite slice", () => {
     const { p, over } = withOverlay();
     const anim = [key(0, 0), key(2, 200)];
     const clips = p.clips.map((c) => (c.id === over.id ? { ...c, anim } : c));
     const animated = { ...p, clips };
     expect(poseAt(clips.find((c) => c.id === over.id)!, 3).x).toBeCloseTo(100);
     const slices = flattenCanvas(animated, info);
-    const at3 = slices.reduce<{ t: number; hit: (typeof slices)[number] | null }>(
-      (acc, s) => {
-        const hit = acc.t <= 3 && acc.t + s.duration > 3 ? s : acc.hit;
-        return { t: acc.t + s.duration, hit };
-      },
-      { t: 0, hit: null },
-    ).hit!;
-    expect(at3.layers).toHaveLength(2);
-    expect(at3.layers[1].x).toBeGreaterThan(80);
-    expect(at3.layers[1].x).toBeLessThan(120);
+    // [0..2] base, [2..4] base+over (animated smoothly across 2s), [4..6] base+over (static at 200), [6..10] base
+    expect(slices).toHaveLength(4);
+    const animSlice = slices[1];
+    expect(animSlice.duration).toBeCloseTo(2);
+    expect(animSlice.layers).toHaveLength(2);
+    expect(animSlice.layers[1].x).toBeCloseTo(0);
+    expect(animSlice.layers[1].endX).toBeCloseTo(200);
+  });
+
+  it("hold keys stay static across the span and jump at the key timestamp", () => {
+    const { p, over } = withOverlay();
+    const anim = [key(0, 10), key(2, 250, { channels: { blend: false } })];
+    const animated = { ...p, clips: p.clips.map((c) => (c.id === over.id ? { ...c, anim } : c)) };
+    const slices = flattenCanvas(animated, info);
+    // [2..4] holds at x=10 (no endX ramp), [4..6] jumps to x=250
+    expect(slices[1].layers[1].x).toBeCloseTo(10);
+    expect(slices[1].layers[1].endX).toBeUndefined();
+    expect(slices[2].layers[1].x).toBeCloseTo(250);
+  });
+
+  it("unwraps rotation across the shortest arc for smooth export sweeps", () => {
+    const { p, over } = withOverlay();
+    const anim = [key(0, 0, { rotation: 350 }), key(2, 0, { rotation: 10 })];
+    const animated = { ...p, clips: p.clips.map((c) => (c.id === over.id ? { ...c, anim } : c)) };
+    const slices = flattenCanvas(animated, info);
+    expect(slices[1].layers[1].rotation).toBeCloseTo(350);
+    expect(slices[1].layers[1].endRotation).toBeCloseTo(370);
   });
 
   it("slicing an animated overlay keeps the pose continuous on both halves", () => {

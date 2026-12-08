@@ -98,8 +98,11 @@ export function AppChrome() {
           <button type="button" className="menu-option" onClick={() => { setMenuOpen(false); void pickOpen(); }}>
             Open… <span className="menu-shortcut">Ctrl+O</span>
           </button>
-          <button type="button" className="menu-option" disabled={!has} onClick={() => { setMenuOpen(false); saveProject(); }}>
-            Save project
+          <button type="button" className="menu-option" disabled={!has} onClick={() => { setMenuOpen(false); void saveProject(); }}>
+            Save project <span className="menu-shortcut">Ctrl+Shift+S</span>
+          </button>
+          <button type="button" className="menu-option" disabled={!has} onClick={() => { setMenuOpen(false); void saveProject({ saveAs: true }); }}>
+            Save project as…
           </button>
           <button type="button" className="menu-option" disabled={!has} onClick={() => { setMenuOpen(false); closeProject(); }}>
             Close

@@ -10,7 +10,7 @@ import { useEditor } from "./store/editorStore";
 import { pushAspectLock } from "./lib/fitWindow";
 import { startPlaybackClock } from "./lib/playbackClock";
 import { startHotkeys } from "./lib/hotkeys";
-import { initSystemAccent } from "./lib/systemAccent";
+import { initSystemAccent } from "@grimdeck/kit/theme";
 import { startAgentBridge } from "./agent/bridge";
 
 export default function App() {

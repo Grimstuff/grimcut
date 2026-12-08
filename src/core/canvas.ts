@@ -207,6 +207,116 @@ function channelValue<T>(
   return read(last);
 }
 
+function shortestAngleDelta(a: number, b: number) {
+  let d = b - a;
+  while (d > 180) d -= 360;
+  while (d < -180) d += 360;
+  return d;
+}
+
+function channelSpan<T>(
+  keys: AnimKey[],
+  t0: number,
+  t1: number,
+  owns: (k: AnimKey) => boolean,
+  read: (k: AnimKey) => T,
+  lerp: (a: T, b: T, u: number) => T,
+  fallback: T,
+): { start: T; end: T } {
+  const owned = keys.filter(owns);
+  if (!owned.length) return { start: fallback, end: fallback };
+  const evalAt = (t: number, leftLimit: boolean): T => {
+    if (t <= owned[0].t) return read(owned[0]);
+    const last = owned[owned.length - 1];
+    if (leftLimit ? t > last.t : t >= last.t) return read(last);
+    for (let i = 0; i < owned.length - 1; i++) {
+      const a = owned[i];
+      const b = owned[i + 1];
+      if (t < a.t || t > b.t) continue;
+      if (leftLimit && t === a.t && i > 0) continue;
+      if (!animOn(b, "blend")) return read(a);
+      const u = (t - a.t) / Math.max(0.0001, b.t - a.t);
+      return lerp(read(a), read(b), u);
+    }
+    return read(last);
+  };
+  return { start: evalAt(t0, false), end: evalAt(t1, true) };
+}
+
+/**
+ * Exact start and end poses across a key-free timeline span `[startT, endT]`.
+ * Respects per-channel ownership, Hold (`blend: false`) jumps at `endT`, and returns
+ * `end.rotation` unwrapped along the shortest arc from `start.rotation` for smooth FFmpeg sweeps.
+ */
+export function poseSpan(
+  c: Clip,
+  startT: number,
+  endT: number,
+): { start: ClipTransform; end: ClipTransform } {
+  const keys = [...(c.anim ?? [])].sort((a, b) => a.t - b.t);
+  const rest = clipXf(c);
+  if (!keys.length) {
+    const base: ClipTransform = {
+      ...rest,
+      scaleX: rest.scaleX ?? rest.scale,
+      scaleY: rest.scaleY ?? rest.scale,
+    };
+    return { start: base, end: { ...base } };
+  }
+  const t0 = startT - c.timelineStart;
+  const t1 = Math.max(t0, endT - c.timelineStart);
+  const pos = channelSpan(
+    keys,
+    t0,
+    t1,
+    (k) => animOn(k, "pan"),
+    (k) => ({ x: k.x, y: k.y }),
+    (a, b, u) => ({ x: lerpN(a.x, b.x, u), y: lerpN(a.y, b.y, u) }),
+    { x: rest.x, y: rest.y },
+  );
+  const scl = channelSpan(
+    keys,
+    t0,
+    t1,
+    (k) => animOn(k, "scale"),
+    (k) => ({ scale: k.scale, scaleX: k.scaleX, scaleY: k.scaleY }),
+    (a, b, u) => ({
+      scale: lerpN(a.scale, b.scale, u),
+      scaleX: lerpN(a.scaleX, b.scaleX, u),
+      scaleY: lerpN(a.scaleY, b.scaleY, u),
+    }),
+    { scale: rest.scale, scaleX: rest.scaleX ?? rest.scale, scaleY: rest.scaleY ?? rest.scale },
+  );
+  const rot = channelSpan(
+    keys,
+    t0,
+    t1,
+    (k) => animOn(k, "rotate"),
+    (k) => k.rotation,
+    lerpAngle,
+    rest.rotation,
+  );
+  const endRot = rot.start + shortestAngleDelta(rot.start, rot.end);
+  return {
+    start: {
+      x: pos.start.x,
+      y: pos.start.y,
+      scale: scl.start.scale,
+      scaleX: scl.start.scaleX,
+      scaleY: scl.start.scaleY,
+      rotation: rot.start,
+    },
+    end: {
+      x: pos.end.x,
+      y: pos.end.y,
+      scale: scl.end.scale,
+      scaleX: scl.end.scaleX,
+      scaleY: scl.end.scaleY,
+      rotation: endRot,
+    },
+  };
+}
+
 /** Pose at a timeline time. Keys are offsets from the clip start. A channel that is off is ignored. */
 export function poseAt(c: Clip, timelineT: number): ClipTransform {
   const keys = [...(c.anim ?? [])].sort((a, b) => a.t - b.t);
