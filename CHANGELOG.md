@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: AMD AV1 exports at sizes not divisible by 64×16 (such as 1440×1080) could ship with baked-in black padding bars and an odd frame height that upload sites turned green. Grimcut now scales AMD AV1 exports to the nearest 64×16-aligned size (under 1% stretch) before encoding; other encoders are untouched.
+
 ## 0.2.19
 
 - Fixed: the export Quality (CRF) slider did nothing on AMD (AMF) encoders, so H.264/HEVC/AV1 exports came out the same size at every setting. It now controls quality on AMD, and NVIDIA exports no longer get capped at a low bitrate.
