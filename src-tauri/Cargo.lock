@@ -1415,6 +1415,7 @@ dependencies = [
 name = "grimcut"
 version = "0.2.19"
 dependencies = [
+ "grimdeck-core",
  "serde",
  "serde_json",
  "tauri",
@@ -1422,6 +1423,16 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "tauri-plugin-updater",
+ "windows",
+]
+
+[[package]]
+name = "grimdeck-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
  "windows",
  "winreg",
 ]

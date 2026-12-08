@@ -2,7 +2,7 @@ import React, { Component, type ErrorInfo, type ReactNode } from "react";
 import ReactDOM from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import App from "./App";
-import "./styles/tokens.css";
+import "@grimdeck/kit/tokens.css";
 import "./styles/app.css";
 
 function formatCrash(message: string, extra?: string) {
