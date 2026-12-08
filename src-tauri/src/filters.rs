@@ -1,6 +1,6 @@
 //! Video filter helpers: contain sizing, drawtext, chroma key, and motion expressions.
 
-use crate::types::{even_dim, CompTextDto, KeyDto};
+use crate::types::{even_dim, CompLayerDto, CompTextDto, KeyDto};
 
 pub(crate) fn contain_wh(src_w: i32, src_h: i32, canvas_w: i32, canvas_h: i32, scale_x: f64, scale_y: f64) -> (i32, i32) {
     let sw = src_w.max(2) as f64;
@@ -36,7 +36,76 @@ fn font_file(family: &str) -> String {
     format!("C\\:/Windows/Fonts/{file}")
 }
 
-pub(crate) fn drawtext_filter(src: &str, dst: &str, tx: &CompTextDto, _w: i32, _h: i32) -> String {
+/// Piecewise-linear FFmpeg time expression over `[0, dur]` for a single motion-key span.
+pub(crate) fn motion_lerp_expr(start: f64, end: f64, dur: f64) -> String {
+    let delta = end - start;
+    if delta.abs() < 1e-4 || dur <= 1e-4 {
+        format!("{start:.4}")
+    } else {
+        format!("{start:.4}+({delta:.4})*min(1,max(0,t/{dur:.6}))")
+    }
+}
+
+/// Static or per-frame animated `scale` filter for a composite layer.
+pub(crate) fn layer_scale_filter(layer: &CompLayerDto, canvas_w: i32, canvas_h: i32, dur: f64) -> String {
+    let sx0 = layer.scale_x.unwrap_or(layer.scale);
+    let sy0 = layer.scale_y.unwrap_or(layer.scale);
+    let sx1 = layer.end_scale_x.unwrap_or(sx0);
+    let sy1 = layer.end_scale_y.unwrap_or(sy0);
+    let (dw0, dh0) = contain_wh(layer.src_width, layer.src_height, canvas_w, canvas_h, sx0, sy0);
+    let (dw1, dh1) = contain_wh(layer.src_width, layer.src_height, canvas_w, canvas_h, sx1, sy1);
+    if dw0 == dw1 && dh0 == dh1 {
+        format!("scale={dw0}:{dh0}:flags=bicubic")
+    } else {
+        let w_expr = motion_lerp_expr(dw0 as f64, dw1 as f64, dur);
+        let h_expr = motion_lerp_expr(dh0 as f64, dh1 as f64, dur);
+        format!("scale=w='max(2,trunc(({w_expr})/2)*2)':h='max(2,trunc(({h_expr})/2)*2)':eval=frame:flags=bicubic")
+    }
+}
+
+/// Optional static or per-frame animated `rotate` filter (prefixed with `,` when present).
+pub(crate) fn layer_rotate_filter(layer: &CompLayerDto, dur: f64) -> String {
+    let r0 = layer.rotation;
+    let r1 = layer.end_rotation.unwrap_or(r0);
+    let deg2rad = std::f64::consts::PI / 180.0;
+    if (r1 - r0).abs() > 0.05 {
+        let expr = motion_lerp_expr(r0 * deg2rad, r1 * deg2rad, dur);
+        format!(",rotate=a='{expr}':ow='hypot(iw,ih)':oh='hypot(iw,ih)':c=none")
+    } else if r0.abs() > 0.05 {
+        format!(",rotate={:.6}:ow=rotw(iw):oh=roth(ih):c=none", r0 * deg2rad)
+    } else {
+        String::new()
+    }
+}
+
+/// Static or per-frame animated `overlay` placement filter for a composite layer.
+pub(crate) fn layer_overlay_filter(
+    prev: &str,
+    lab: &str,
+    out: &str,
+    layer: &CompLayerDto,
+    dur: f64,
+) -> String {
+    let x1 = layer.end_x.unwrap_or(layer.x);
+    let y1 = layer.end_y.unwrap_or(layer.y);
+    let anim_x = (x1 - layer.x).abs() > 0.05;
+    let anim_y = (y1 - layer.y).abs() > 0.05;
+    if !anim_x && !anim_y {
+        format!(
+            "[{prev}][{lab}]overlay=x=(main_w-overlay_w)/2+{x:.2}:y=(main_h-overlay_h)/2+{y:.2}:shortest=1:format=auto[{out}];",
+            x = layer.x,
+            y = layer.y
+        )
+    } else {
+        let x_expr = motion_lerp_expr(layer.x, x1, dur);
+        let y_expr = motion_lerp_expr(layer.y, y1, dur);
+        format!(
+            "[{prev}][{lab}]overlay=x='(main_w-overlay_w)/2+({x_expr})':y='(main_h-overlay_h)/2+({y_expr})':shortest=1:format=auto[{out}];"
+        )
+    }
+}
+
+pub(crate) fn drawtext_filter(src: &str, dst: &str, tx: &CompTextDto, _w: i32, _h: i32, dur: f64) -> String {
     let escaped = tx
         .text
         .replace('\\', "\\\\\\\\")
@@ -57,11 +126,22 @@ pub(crate) fn drawtext_filter(src: &str, dst: &str, tx: &CompTextDto, _w: i32, _
         let sy = (size * 0.07).max(1.0);
         extra.push_str(&format!(":shadowx={sx:.1}:shadowy={sy:.1}:shadowcolor=000000@0.75"));
     }
+    let x1 = tx.end_x.unwrap_or(tx.x);
+    let y1 = tx.end_y.unwrap_or(tx.y);
+    let (x_arg, y_arg) = if (x1 - tx.x).abs() > 0.05 || (y1 - tx.y).abs() > 0.05 {
+        (
+            format!("'(w-text_w)/2+({})'", motion_lerp_expr(tx.x, x1, dur)),
+            format!("'(h-text_h)/2+({})'", motion_lerp_expr(tx.y, y1, dur)),
+        )
+    } else {
+        (
+            format!("(w-text_w)/2+{:.2}", tx.x),
+            format!("(h-text_h)/2+{:.2}", tx.y),
+        )
+    };
     format!(
-        "[{src}]drawtext=fontfile='{font}':text='{escaped}':fontsize={size}:fontcolor={color}:x=(w-text_w)/2+{x:.2}:y=(h-text_h)/2+{y:.2}{extra}[{dst}];",
+        "[{src}]drawtext=fontfile='{font}':text='{escaped}':fontsize={size}:fontcolor={color}:x={x_arg}:y={y_arg}{extra}[{dst}];",
         font = font_file(&tx.font_family),
-        x = tx.x,
-        y = tx.y,
     )
 }
 
@@ -165,6 +245,41 @@ mod key_tests {
     fn non_screen_colors_skip_despill() {
         let f = key_filter(&k("#d02020", 0.0, 0.0, 1.0), "x");
         assert!(!f.contains("despill"));
+    }
+
+    #[test]
+    fn motion_expressions_emit_static_or_animated_filters() {
+        let mut layer = CompLayerDto {
+            source_path: "a.mp4".into(),
+            source_start: 0.0,
+            source_end: 2.0,
+            x: 0.0,
+            y: 0.0,
+            scale: 1.0,
+            scale_x: Some(1.0),
+            scale_y: Some(1.0),
+            rotation: 0.0,
+            end_x: None,
+            end_y: None,
+            end_scale_x: None,
+            end_scale_y: None,
+            end_rotation: None,
+            src_width: 1920,
+            src_height: 1080,
+            blur: 0.0,
+            key: None,
+        };
+        assert_eq!(layer_scale_filter(&layer, 1920, 1080, 2.0), "scale=1920:1080:flags=bicubic");
+        assert_eq!(layer_rotate_filter(&layer, 2.0), "");
+        assert!(!layer_overlay_filter("bg0", "l0_0", "v0", &layer, 2.0).contains("min(1,max(0"));
+
+        layer.end_x = Some(200.0);
+        layer.end_scale_x = Some(1.5);
+        layer.end_scale_y = Some(1.5);
+        layer.end_rotation = Some(90.0);
+        assert!(layer_scale_filter(&layer, 1920, 1080, 2.0).contains("eval=frame"));
+        assert!(layer_rotate_filter(&layer, 2.0).contains("ow='hypot(iw,ih)'"));
+        assert!(layer_overlay_filter("bg0", "l0_0", "v0", &layer, 2.0).contains("200.0000"));
     }
 }
 

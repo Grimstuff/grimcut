@@ -91,6 +91,16 @@ pub struct CompLayerDto {
     #[serde(default)]
     pub rotation: f64,
     #[serde(default)]
+    pub end_x: Option<f64>,
+    #[serde(default)]
+    pub end_y: Option<f64>,
+    #[serde(default)]
+    pub end_scale_x: Option<f64>,
+    #[serde(default)]
+    pub end_scale_y: Option<f64>,
+    #[serde(default)]
+    pub end_rotation: Option<f64>,
+    #[serde(default)]
     pub src_width: i32,
     #[serde(default)]
     pub src_height: i32,
@@ -143,6 +153,10 @@ pub struct CompTextDto {
     pub x: f64,
     #[serde(default)]
     pub y: f64,
+    #[serde(default)]
+    pub end_x: Option<f64>,
+    #[serde(default)]
+    pub end_y: Option<f64>,
     #[serde(default)]
     pub rotation: f64,
     #[serde(default)]

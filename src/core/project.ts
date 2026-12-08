@@ -1,4 +1,4 @@
-import { evenPx, poseAt, xfScaleX, xfScaleY, type ClipTransform } from "./canvas";
+import { evenPx, poseSpan, xfScaleX, xfScaleY } from "./canvas";
 import {
   type Clip,
   type KeyParams,
@@ -275,6 +275,12 @@ export type CompLayer = {
   scaleX: number;
   scaleY: number;
   rotation: number;
+  /** End-of-slice animated values (omitted when static across the slice). */
+  endX?: number;
+  endY?: number;
+  endScaleX?: number;
+  endScaleY?: number;
+  endRotation?: number;
   srcWidth: number;
   srcHeight: number;
   blur: number;
@@ -290,6 +296,8 @@ export type CompText = {
   color: string;
   x: number;
   y: number;
+  endX?: number;
+  endY?: number;
   rotation: number;
   boxW: number;
   boxH: number;
@@ -322,30 +330,11 @@ export function flattenCanvas(
     for (const k of c.anim ?? []) marks.add(c.timelineStart + k.t);
   }
   const sorted = [...marks].sort((a, b) => a - b);
-  const spans: { a: number; b: number }[] = [];
+  const out: CompSlice[] = [];
   for (let i = 0; i < sorted.length - 1; i++) {
     const a = sorted[i];
     const b = sorted[i + 1];
     if (b - a < TOUCH_EPS) continue;
-    const moving = [...clipsOn(p, "video"), ...clipsOn(p, "text")].some((c) => {
-      const keys = [...(c.anim ?? [])].sort((x, y) => x.t - y.t);
-      if (keys.length < 2 || !(c.timelineStart < b && clipEnd(c) > a)) return false;
-      const local = a - c.timelineStart;
-      let left: (typeof keys)[number] | null = null;
-      for (const k of keys) if (k.t <= local + 1e-3) left = k;
-      if (!left) return false;
-      const next = keys.find((k) => k.t > left.t + 1e-3);
-      return !!next && next.channels?.blend !== false;
-    });
-    if (!moving || b - a < 0.09) {
-      spans.push({ a, b });
-      continue;
-    }
-    const step = 1 / 12;
-    for (let t = a; t < b - 0.01; t += step) spans.push({ a: t, b: Math.min(b, t + step) });
-  }
-  const out: CompSlice[] = [];
-  for (const { a, b } of spans) {
     const mid = (a + b) / 2;
     const layers: CompLayer[] = [];
     const texts: CompText[] = [];
@@ -354,17 +343,26 @@ export function flattenCanvas(
       if (c) {
         const path = clipSourcePath(p, c);
         const size = mediaSize(path, fallback, byPath);
-        const xf: ClipTransform = poseAt(c, mid);
+        const { start: xf0, end: xf1 } = poseSpan(c, a, b);
+        const sx0 = xfScaleX(xf0);
+        const sy0 = xfScaleY(xf0);
+        const sx1 = xfScaleX(xf1);
+        const sy1 = xfScaleY(xf1);
         layers.push({
           sourcePath: path,
           sourceStart: c.sourceStart + (a - c.timelineStart),
           sourceEnd: c.sourceStart + (b - c.timelineStart),
-          x: xf.x,
-          y: xf.y,
-          scale: xf.scale,
-          scaleX: xfScaleX(xf),
-          scaleY: xfScaleY(xf),
-          rotation: xf.rotation,
+          x: xf0.x,
+          y: xf0.y,
+          scale: xf0.scale,
+          scaleX: sx0,
+          scaleY: sy0,
+          rotation: xf0.rotation,
+          ...(Math.abs(xf1.x - xf0.x) > 0.05 ? { endX: xf1.x } : {}),
+          ...(Math.abs(xf1.y - xf0.y) > 0.05 ? { endY: xf1.y } : {}),
+          ...(Math.abs(sx1 - sx0) > 0.0005 ? { endScaleX: sx1 } : {}),
+          ...(Math.abs(sy1 - sy0) > 0.0005 ? { endScaleY: sy1 } : {}),
+          ...(Math.abs(xf1.rotation - xf0.rotation) > 0.05 ? { endRotation: xf1.rotation } : {}),
           srcWidth: size.w,
           srcHeight: size.h,
           blur: clipBlur(c),
@@ -373,18 +371,20 @@ export function flattenCanvas(
       }
       const tx = clipAt(p, mid, "text", layer);
       if (tx && (tx.text ?? "").length) {
-        const xf = poseAt(tx, mid);
+        const { start: xf0, end: xf1 } = poseSpan(tx, a, b);
         texts.push({
           text: tx.text ?? "",
           fontFamily: tx.fontFamily ?? "Segoe UI",
-          fontSize: (tx.fontSize ?? 64) * xfScaleY(xf),
+          fontSize: (tx.fontSize ?? 64) * xfScaleY(xf0),
           align: tx.textAlign ?? "center",
           color: tx.textColor ?? "#ffffff",
-          x: xf.x,
-          y: xf.y,
-          rotation: xf.rotation,
-          boxW: (tx.boxW ?? 200) * xfScaleX(xf),
-          boxH: (tx.boxH ?? 80) * xfScaleY(xf),
+          x: xf0.x,
+          y: xf0.y,
+          ...(Math.abs(xf1.x - xf0.x) > 0.05 ? { endX: xf1.x } : {}),
+          ...(Math.abs(xf1.y - xf0.y) > 0.05 ? { endY: xf1.y } : {}),
+          rotation: xf0.rotation,
+          boxW: (tx.boxW ?? 200) * xfScaleX(xf0),
+          boxH: (tx.boxH ?? 80) * xfScaleY(xf0),
           shadow: !!tx.textShadow,
           stroke: !!tx.textStroke,
         });

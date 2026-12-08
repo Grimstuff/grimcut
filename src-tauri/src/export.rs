@@ -2,7 +2,9 @@
 
 use crate::encoders::{h264_safe_output, run_filtered_encode, run_gif_encode};
 use crate::ffmpeg::{emit_prog, ffmpeg_bin, off_thread, run_cmd, trim_ffmpeg_err, uuid_like};
-use crate::filters::{contain_wh, drawtext_filter, key_filter};
+use crate::filters::{
+    drawtext_filter, key_filter, layer_overlay_filter, layer_rotate_filter, layer_scale_filter,
+};
 use crate::subtitles::{burn_prefix, path_same, prepare_burn_subs};
 use crate::types::{even_dim, ClipDto, ExportPlan, ExportResultDto, MIN_SPAN};
 use std::fs;
@@ -535,11 +537,7 @@ fn export_composite(app: &AppHandle, ffmpeg: &Path, plan: &ExportPlan) -> Result
                 .unwrap_or(0);
             let start = layer.source_start.max(0.0);
             let end = layer.source_end.max(start + MIN_SPAN);
-            let sx = layer.scale_x.unwrap_or(layer.scale);
-            let sy = layer.scale_y.unwrap_or(layer.scale);
-            let (dw, dh) = contain_wh(layer.src_width, layer.src_height, w, h, sx, sy);
             let lab = format!("l{i}_{j}");
-            let rot = layer.rotation;
             let blur = if layer.blur > 0.05 {
                 format!(",gblur=sigma={:.2}", layer.blur.max(0.3))
             } else {
@@ -548,30 +546,17 @@ fn export_composite(app: &AppHandle, ffmpeg: &Path, plan: &ExportPlan) -> Result
             let sub = burn_prefix(&layer.source_path, &burn, plan);
             let (idx, sub) = seek_video_input(&inputs, &mut seeked, idx, &layer.source_path, start, &sub);
             let key = layer.key.as_ref().map(|k| key_filter(k, &lab)).unwrap_or_default();
-            if rot.abs() > 0.05 {
-                fc.push_str(&format!(
-                    "[{idx}:v]{sub}trim=start={start:.6}:end={end:.6},setpts=PTS-STARTPTS{key},scale={dw}:{dh}:flags=bicubic,format=rgba,rotate={rad:.6}:ow=rotw(iw):oh=roth(ih):c=none{blur}[{lab}];",
-                    rad = rot * std::f64::consts::PI / 180.0
-                ));
-            } else if !blur.is_empty() {
-                fc.push_str(&format!(
-                    "[{idx}:v]{sub}trim=start={start:.6}:end={end:.6},setpts=PTS-STARTPTS{key},scale={dw}:{dh}:flags=bicubic,format=rgba{blur}[{lab}];"
-                ));
-            } else {
-                fc.push_str(&format!(
-                    "[{idx}:v]{sub}trim=start={start:.6}:end={end:.6},setpts=PTS-STARTPTS{key},scale={dw}:{dh}:flags=bicubic,format=rgba[{lab}];"
-                ));
-            }
+            let scale = layer_scale_filter(layer, w, h, d);
+            let rot = layer_rotate_filter(layer, d);
+            fc.push_str(&format!(
+                "[{idx}:v]{sub}trim=start={start:.6}:end={end:.6},setpts=PTS-STARTPTS{key},{scale},format=rgba{rot}{blur}[{lab}];"
+            ));
             let out = if j + 1 == slice.layers.len() {
                 format!("v{i}")
             } else {
                 format!("t{i}_{j}")
             };
-            fc.push_str(&format!(
-                "[{prev}][{lab}]overlay=x=(main_w-overlay_w)/2+{x:.2}:y=(main_h-overlay_h)/2+{y:.2}:shortest=1:format=auto[{out}];",
-                x = layer.x,
-                y = layer.y
-            ));
+            fc.push_str(&layer_overlay_filter(&prev, &lab, &out, layer, d));
             prev = out;
         }
         } // else layers
@@ -581,7 +566,7 @@ fn export_composite(app: &AppHandle, ffmpeg: &Path, plan: &ExportPlan) -> Result
                 continue;
             }
             let nxt = format!("vtx{i}_{k}");
-            fc.push_str(&drawtext_filter(&vlab, &nxt, tx, w, h));
+            fc.push_str(&drawtext_filter(&vlab, &nxt, tx, w, h, d));
             vlab = nxt;
         }
         vpads.push_str(&format!("[{vlab}]"));

@@ -1628,10 +1628,11 @@ export const useEditor = create<EditorState>((set, get) => ({
       audioClips.some((s) => !s.gap && s.sourcePath && s.sourcePath !== project.sourcePath) ||
       audioOverlay.some((s) => !s.gap && s.sourcePath && s.sourcePath !== project.sourcePath);
     const fancy =
-      compSlices.some((s) => s.layers.length !== 1) ||
+      compSlices.some((s) => s.layers.length !== 1 || s.texts.length > 0) ||
       videoClips.some((c) => {
         const xf = c.transform;
         return (
+          (c.anim?.length ?? 0) > 0 ||
           clipBlur(c) > 0.05 ||
           !!clipKey(c) ||
           (xf &&
