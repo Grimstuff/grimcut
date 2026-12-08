@@ -30,7 +30,8 @@ function onKey(e: KeyboardEvent) {
   }
   if (e.ctrlKey && e.code === "KeyS") {
     e.preventDefault();
-    void st.exportVideo();
+    if (e.shiftKey) void st.saveProject();
+    else void st.exportVideo();
   }
   if (e.code === "KeyS" && !e.ctrlKey) {
     e.preventDefault();

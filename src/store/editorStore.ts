@@ -16,6 +16,13 @@ import {
   snapStart,
   timelineDuration,
 } from "../core/project";
+import {
+  extraSourcePaths,
+  isProjectFilePath,
+  parseProjectFile,
+  serializeProjectFile,
+  suggestedProjectPath,
+} from "../core/projectFile";
 import { AR_PRESETS, RES_BY_AR, evenPx, hugTextClip, maskAnimWrite, motionTarget, poseAt, stepKey, writeTransform, type ClipTransform } from "../core/canvas";
 import {
   UndoStack,
@@ -319,7 +326,8 @@ type EditorState = {
   setKeyParams: (effectId: string, patch: Partial<KeyParams>, before?: Clip[] | null) => void;
   /** Replace a clip's source with a pre-keyed file (Advanced key result). */
   applyKeyedSource: (clipId: string, path: string) => Promise<void>;
-  saveProject: () => void;
+  projectFilePath: string | null;
+  saveProject: (opts?: { saveAs?: boolean; outputPath?: string }) => Promise<string | null>;
   exportVideo: (opts?: ExportOpts) => Promise<void>;
   burnSubs: boolean;
   burnSubIndex: number;
@@ -410,6 +418,7 @@ function applyClips(get: () => EditorState, set: (s: Partial<EditorState>) => vo
 
 export const useEditor = create<EditorState>((set, get) => ({
   project: null,
+  projectFilePath: null,
   media: null,
   playhead: 0,
   exactPlayhead: false,
@@ -544,6 +553,128 @@ export const useEditor = create<EditorState>((set, get) => ({
   },
 
   openPath: async (path) => {
+    if (isProjectFilePath(path)) {
+      set({ busy: true, progress: { label: "Opening project…", pct: 8 }, status: "Opening project…" });
+      try {
+        const raw = await invoke<string>("read_text_file", { path });
+        const saved = parseProjectFile(raw);
+        const primary = saved.project.sourcePath;
+        const media = await invoke<MediaInfo>("probe", { path: primary });
+        set({
+          progress: {
+            label: PREVIEW_NATIVE.test(primary) ? "Preparing preview…" : "Remuxing preview (copy, not re-encode)…",
+            pct: 35,
+          },
+        });
+        const urls = await previewUrlsFor(primary, media.videoCodec);
+        const mediaByPath: Record<string, MediaInfo> = { [primary]: media };
+        const previewByPath: Record<string, string> = { [primary]: urls.video };
+        const audioPreviewByPath: Record<string, string> = urls.audio ? { [primary]: urls.audio } : {};
+        let overlayUrl: string | null = null;
+        let overlayMedia: MediaInfo | null = null;
+
+        const extras = extraSourcePaths(saved.project);
+        for (let i = 0; i < extras.length; i++) {
+          const ep = extras[i];
+          set({
+            progress: {
+              label: `Loading media (${i + 1}/${extras.length})…`,
+              pct: 45 + Math.round(((i + 1) / extras.length) * 40),
+            },
+          });
+          const em = await invoke<MediaInfo>("probe", { path: ep });
+          const eu = await previewUrlsFor(ep, em.videoCodec);
+          mediaByPath[ep] = em;
+          previewByPath[ep] = eu.video;
+          if (eu.audio) audioPreviewByPath[ep] = eu.audio;
+          if (!overlayMedia && saved.project.clips.some((c) => c.layer === "over" && c.sourcePath === ep)) {
+            overlayMedia = em;
+            overlayUrl = eu.video;
+          }
+        }
+
+        history.clear();
+        const project = {
+          ...saved.project,
+          sourceDuration: media.duration || saved.project.sourceDuration,
+        };
+        const name = path.split(/[/\\]/).pop() ?? path;
+        set(
+          syncHist({
+            project,
+            projectFilePath: path,
+            media,
+            playhead: Math.min(saved.playhead, timelineDuration(project)),
+            selectedId: project.clips[0]?.id ?? null,
+            previewUrl: urls.video,
+            overlayUrl,
+            overlayPeaks: [],
+            overlayMedia,
+            peaksByPath: {},
+            mediaByPath,
+            previewByPath,
+            audioPreviewByPath,
+            dropGhost: null,
+            previewOver: false,
+            showBlack: false,
+            busy: false,
+            progress: null,
+            peaks: [],
+            thumbsByPath: { ...get().thumbsByPath },
+            zoom: 1,
+            viewStart: 0,
+            range: null,
+            clipboard: null,
+            playing: false,
+            collapseBlank: saved.collapseBlank,
+            burnSubs: saved.burnSubs,
+            burnSubIndex: saved.burnSubIndex >= 0 ? saved.burnSubIndex : (textSubtitleTracks(media)[0]?.index ?? -1),
+            subStyle: saved.subStyle,
+            subCues: [],
+            audioTrackIndex: saved.audioTrackIndex >= 0 ? saved.audioTrackIndex : (audioTracks(media)[0]?.index ?? -1),
+            status: `Opened project: ${name}`,
+          }),
+        );
+        fillKeyframes(get, set, primary);
+        const tracks = audioTracks(media);
+        const targetTrack = saved.audioTrackIndex >= 0 ? saved.audioTrackIndex : (tracks[0]?.index ?? -1);
+        if (tracks.length > 1 && targetTrack >= 0) {
+          loadAudioTrack(get, set, primary, targetTrack, false);
+        } else if (media.hasAudio) {
+          startJob(get, set, `wave:${primary}`, "waveform");
+          void invoke<number[]>("waveform", { path: primary })
+            .then((peaks) => {
+              if (get().project?.sourcePath !== primary) return;
+              set({ peaks, peaksByPath: { ...get().peaksByPath, [primary]: peaks } });
+            })
+            .catch(() => {})
+            .finally(() => endJob(get, set, `wave:${primary}`));
+        }
+        for (const ep of extras) {
+          const em = mediaByPath[ep];
+          if (em?.hasAudio) {
+            void invoke<number[]>("waveform", { path: ep })
+              .then((peaks) => {
+                if (get().project?.sourcePath !== primary) return;
+                set({
+                  peaksByPath: { ...get().peaksByPath, [ep]: peaks },
+                  ...(overlayMedia?.path === ep ? { overlayPeaks: peaks } : {}),
+                });
+              })
+              .catch(() => {});
+          }
+        }
+        if (project.canvasWidth && project.canvasHeight) {
+          requestAnimationFrame(() => {
+            void fitWindowToVideo(project.canvasWidth, project.canvasHeight);
+          });
+        }
+      } catch (e) {
+        set({ busy: false, progress: null, status: String(e) });
+      }
+      return;
+    }
+
     set({ busy: true, progress: { label: "Reading media…", pct: 8 }, status: "Opening…" });
     try {
       const media = await invoke<MediaInfo>("probe", { path });
@@ -555,6 +686,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       set(
         syncHist({
           project,
+          projectFilePath: null,
           media,
           playhead: 0,
           selectedId: project.clips[0]?.id ?? null,
@@ -627,12 +759,17 @@ export const useEditor = create<EditorState>((set, get) => ({
     const path = await open({
       multiple: false,
       filters: [
-        { name: "Media", extensions: ["mp4", "mkv", "mov", "avi", "webm", "m4v", "wmv", "mp3", "wav", "flac", "aac", "m4a", "ogg", "opus"] },
+        { name: "Media & Projects", extensions: ["mp4", "mkv", "mov", "avi", "webm", "m4v", "wmv", "mp3", "wav", "flac", "aac", "m4a", "ogg", "opus", "grimcut"] },
+        { name: "Grimcut projects", extensions: ["grimcut"] },
         { name: "Video", extensions: ["mp4", "mkv", "mov", "avi", "webm", "m4v", "wmv"] },
         { name: "Audio", extensions: ["mp3", "wav", "flac", "aac", "m4a", "ogg", "opus", "wma", "aiff"] },
       ],
     });
     if (typeof path !== "string") return;
+    if (isProjectFilePath(path)) {
+      await get().openPath(path);
+      return;
+    }
     if (AUDIO_RE.test(path) && get().project) {
       await get().addAudio(path);
       return;
@@ -645,6 +782,11 @@ export const useEditor = create<EditorState>((set, get) => ({
   },
 
   dropFile: async (path, at) => {
+    if (isProjectFilePath(path)) {
+      set({ dropGhost: null });
+      await get().openPath(path);
+      return;
+    }
     if (!isMediaPath(path)) {
       set({ status: "Drop a video or audio file.", dropGhost: null });
       return;
@@ -860,6 +1002,7 @@ export const useEditor = create<EditorState>((set, get) => ({
     set(
       syncHist({
         project: null,
+        projectFilePath: null,
         media: null,
         playhead: 0,
         selectedId: null,
@@ -1583,12 +1726,40 @@ export const useEditor = create<EditorState>((set, get) => ({
       .finally(() => endJob(get, set, "subs"));
   },
 
-  saveProject: () => {
-    if (!get().project) {
+  saveProject: async (opts) => {
+    const st = get();
+    if (!st.project) {
       set({ status: "Nothing to save." });
-      return;
+      return null;
     }
-    set({ status: "Project save coming later." });
+    let dest = opts?.outputPath || (!opts?.saveAs ? st.projectFilePath : null);
+    if (!dest) {
+      const picked = await save({
+        title: "Save Grimcut project",
+        defaultPath: st.projectFilePath || suggestedProjectPath(st.project.sourcePath),
+        filters: [{ name: "Grimcut project", extensions: ["grimcut"] }],
+      });
+      if (!picked) return null;
+      dest = isProjectFilePath(picked) ? picked : `${picked}.grimcut`;
+    }
+    try {
+      const content = serializeProjectFile({
+        project: st.project,
+        collapseBlank: st.collapseBlank,
+        burnSubs: st.burnSubs,
+        burnSubIndex: st.burnSubIndex,
+        subStyle: st.subStyle,
+        audioTrackIndex: st.audioTrackIndex,
+        playhead: st.playhead,
+      });
+      await invoke("write_text_file", { path: dest, content });
+      const name = dest.split(/[/\\]/).pop() ?? dest;
+      set({ projectFilePath: dest, status: `Saved project: ${name}` });
+      return dest;
+    } catch (e) {
+      set({ status: String(e) });
+      return null;
+    }
   },
 
   exportVideo: async (opts) => {

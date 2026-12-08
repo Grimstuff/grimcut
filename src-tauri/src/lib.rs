@@ -120,6 +120,28 @@ fn append_play_log(app: AppHandle, line: String) -> Result<(), String> {
 }
 
 
+#[tauri::command]
+fn write_text_file(path: String, content: String) -> Result<(), String> {
+    let target = PathBuf::from(&path);
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            fs::create_dir_all(parent).map_err(|e| format!("Could not create folder: {e}"))?;
+        }
+    }
+    let tmp = PathBuf::from(format!("{path}.tmp"));
+    fs::write(&tmp, content.as_bytes()).map_err(|e| format!("Could not write project file: {e}"))?;
+    fs::rename(&tmp, &target).or_else(|_| {
+        let _ = fs::remove_file(&tmp);
+        fs::write(&target, content.as_bytes())
+            .map_err(|e| format!("Could not save project file: {e}"))
+    })
+}
+
+#[tauri::command]
+fn read_text_file(path: String) -> Result<String, String> {
+    fs::read_to_string(&path).map_err(|e| format!("Could not read project file: {e}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -143,6 +165,8 @@ pub fn run() {
             probe::probe,
             probe::waveform,
             suggest_save,
+            write_text_file,
+            read_text_file,
             proxy::make_proxy,
             proxy::drop_preview_cache,
             subtitles::extract_subtitles,

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Motion keys now bake smoothly into exports at the full video frame rate (pan, scale, rotation, and hold-then-jump keys on both the main track and overlays).
+- Save and open projects: File → Save project (Ctrl+Shift+S) and Save project as… save your timeline, cuts, overlays, motion keys, effects, and subtitle/audio choices to a `.grimcut` file. Open it again from File → Open… or by dropping it onto the window.
+- Fixed: agent CLI and MCP exports could time out on long videos while FFmpeg kept encoding in the background, risking overlapping exports. Exports now stay alive while progress is advancing and block overlapping runs.
 - Fixed: AMD AV1 exports at sizes not divisible by 64×16 (such as 1440×1080) could ship with baked-in black padding bars and an odd frame height that upload sites turned green. Grimcut now scales AMD AV1 exports to the nearest 64×16-aligned size (under 1% stretch) before encoding; other encoders are untouched.
 
 ## 0.2.19
